@@ -19,13 +19,15 @@ python-multipart==0.0.20
 # Testing & Quality
 pytest==8.3.4
 pytest-asyncio==0.25.2
+httpx==0.28.1
 
-# ML & Data Science (Planned for Phase 2)
-# pandas>=2.2.0
-# numpy>=1.26.0
-# scikit-learn>=1.5.0
-# xgboost>=2.1.0
-# shap>=0.46.0
+# ML & Data Science (Phase 2 — active)
+pandas>=2.2.0
+numpy>=1.26.0
+scikit-learn>=1.5.0
+xgboost>=2.1.0
+shap>=0.46.0
+joblib>=1.4.0
 
 # RAG & Embeddings (Planned for Phase 3)
 # langchain>=0.3.0
