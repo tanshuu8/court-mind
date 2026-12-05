@@ -1,1 +1,1 @@
-"""API v1 Endpoints Package."""
+"""CourtMind Backend — endpoints package."""

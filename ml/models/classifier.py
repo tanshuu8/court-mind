@@ -1,50 +1,54 @@
+"""
+CourtMind ML — models/classifier.py
+Wrapper for the trained Priority 1 Delay Risk classifier.
+"""
+
+import os
+import joblib
+import numpy as np
+import pandas as pd
 from typing import Any, Dict, Optional
 
 
-class DelayRiskClassifier:
-    """XGBoost-based Multi-Class Classifier for Court Case Delay Risk.
+SAVED_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "saved_models"))
+CLASS_LABELS = {0: "Low", 1: "Medium", 2: "High"}
 
-    Predicts risk tier:
-    - 0: Low Risk (estimated standard resolution time)
-    - 1: Medium Risk (moderate backlog/delay probability)
-    - 2: High Risk (severe systemic delay predicted)
+
+class DelayRiskClassifier:
+    """
+    Wraps the best-performing trained classifier (RF or XGBoost).
+    Loaded from: models/saved_models/case_delay_classifier.joblib
     """
 
-    def __init__(self, hyperparameters: Optional[Dict[str, Any]] = None) -> None:
-        self.hyperparameters = hyperparameters or {
-            "n_estimators": 200,
-            "max_depth": 6,
-            "learning_rate": 0.05,
-            "subsample": 0.8,
-            "colsample_bytree": 0.8,
-            "objective": "multi:softprob",
-            "num_class": 3,
-            "random_state": 42,
+    def __init__(self) -> None:
+        self.model: Any = None
+        self.feature_names: list = []
+        self.model_name: str = ""
+
+    def load(self, path: Optional[str] = None) -> None:
+        path = path or os.path.join(SAVED_DIR, "case_delay_classifier.joblib")
+        payload = joblib.load(path)
+        self.model = payload["model"]
+        self.feature_names = payload.get("feature_names", [])
+        self.model_name = payload.get("model_name", "Unknown")
+        print(f"[Classifier] Loaded '{self.model_name}' with {len(self.feature_names)} features.")
+
+    def predict(self, X: pd.DataFrame) -> np.ndarray:
+        return self.model.predict(X)
+
+    def predict_proba(self, X: pd.DataFrame) -> np.ndarray:
+        return self.model.predict_proba(X)
+
+    def predict_with_confidence(self, X: pd.DataFrame) -> Dict[str, Any]:
+        pred = int(self.predict(X)[0])
+        probs = self.predict_proba(X)[0]
+        return {
+            "risk_tier":    pred,
+            "risk_label":   CLASS_LABELS[pred],
+            "confidence":   round(float(probs[pred]) * 100, 1),
+            "probabilities": {
+                "low":    round(float(probs[0]) * 100, 1),
+                "medium": round(float(probs[1]) * 100, 1),
+                "high":   round(float(probs[2]) * 100, 1),
+            },
         }
-        self.model = None
-
-    def train(self, X_train: Any, y_train: Any, X_val: Optional[Any] = None, y_val: Optional[Any] = None) -> None:
-        """Fits the XGBoost classifier with early stopping and hyperparameter tuning.
-
-        TODO:
-            1. Initialize xgb.XGBClassifier with self.hyperparameters.
-            2. Fit on X_train, y_train with validation eval_set.
-            3. Log training loss and multi-class logloss curves.
-        """
-        raise NotImplementedError("DelayRiskClassifier.train() will be implemented in Phase 2.")
-
-    def predict(self, X: Any) -> Any:
-        """Predicts discrete risk class (0: Low, 1: Medium, 2: High)."""
-        raise NotImplementedError("DelayRiskClassifier.predict() will be implemented in Phase 2.")
-
-    def predict_proba(self, X: Any) -> Any:
-        """Predicts probability distribution across all three risk classes."""
-        raise NotImplementedError("DelayRiskClassifier.predict_proba() will be implemented in Phase 2.")
-
-    def save(self, filepath: str) -> None:
-        """Serializes model artifact to disk."""
-        raise NotImplementedError("DelayRiskClassifier.save() will be implemented in Phase 2.")
-
-    def load(self, filepath: str) -> None:
-        """Loads serialized model artifact from disk."""
-        raise NotImplementedError("DelayRiskClassifier.load() will be implemented in Phase 2.")

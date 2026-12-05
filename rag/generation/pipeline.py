@@ -627,6 +627,9 @@ class LegalRAGPipeline:
         Only refuses queries that have zero lexical overlap, low similarity, and no
         broad legal inquiry terms (e.g. maritime law queried against passport judgment).
         """
+        if not chunks:
+            return False
+
         q_lower = query.lower()
         if any(term in q_lower for term in self._BROAD_LEGAL_INQUIRY_TERMS):
             return True

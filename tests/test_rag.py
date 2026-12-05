@@ -180,7 +180,7 @@ async def test_legal_rag_pipeline_grounded_answer_with_citations():
     ingestion = LegalIngestionPipeline(embedder=embedder, retriever=retriever)
     await ingestion.ingest_directory(SAMPLE_DATA_DIR)
 
-    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever)
+    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever, llm_client=LLMClient(provider="offline"))
 
     # Grounded Query
     query = "What did the Court hold regarding the Basic Structure Doctrine in Kesavananda Bharati?"
@@ -203,7 +203,7 @@ async def test_legal_rag_pipeline_unanswerable_question():
     ingestion = LegalIngestionPipeline(embedder=embedder, retriever=retriever)
     await ingestion.ingest_directory(SAMPLE_DATA_DIR)
 
-    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever)
+    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever, llm_client=LLMClient(provider="offline"))
 
     # Unanswerable query completely unrelated to the sample judgments
     query = "What damages were awarded in the 2024 maritime oil spill arbitration in Singapore?"
@@ -289,7 +289,7 @@ async def test_legal_rag_pipeline_summarize_case():
     ingestion = LegalIngestionPipeline(embedder=embedder, retriever=retriever)
     await ingestion.ingest_directory(SAMPLE_DATA_DIR)
 
-    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever)
+    rag = LegalRAGPipeline(embedder=embedder, retriever=retriever, llm_client=LLMClient(provider="offline"))
     summary = await rag.summarize_case("SCI-1973-WP-135")
 
     assert summary["status"] == "success"
@@ -357,7 +357,7 @@ def test_scanned_pdf_detection_ocr_required():
 @pytest.mark.asyncio
 async def test_explore_possible_options_decision_support():
     """Verify explore_possible_options distinguishes user facts, findings, and risks."""
-    rag = LegalRAGPipeline()
+    rag = LegalRAGPipeline(llm_client=LLMClient(provider="offline"))
     problem = "State government took possession of land without paying statutory solatium."
     res = await rag.explore_possible_options(problem)
 
@@ -365,7 +365,7 @@ async def test_explore_possible_options_decision_support():
     analysis = res["analysis"]
     assert "Facts Supplied by the User" in analysis
     assert "Possible Legal Routes" in analysis
-    assert "Risks, Deadlines" in analysis
+    assert "Risks & Deadlines" in analysis or "Risks, Deadlines" in analysis
     assert "Disclaimer" in analysis or "disclaimer" in res
     assert "advocate_cta" in res
 

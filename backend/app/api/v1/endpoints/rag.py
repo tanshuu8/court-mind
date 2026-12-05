@@ -8,7 +8,6 @@ Endpoints:
     POST /api/v1/rag/summarize        — structured summary of one document
 """
 import logging
-import tempfile
 from pathlib import Path
 from typing import Any, Dict
 
@@ -29,6 +28,7 @@ from app.services.rag_service import (
     get_rag_pipeline,
     get_document_registry,
     get_retriever,
+    persist_document_record,
     register_document,
 )
 from app.services.storage_service import LocalFileStorageService
@@ -64,7 +64,9 @@ async def health_check() -> Dict[str, Any]:
     vs_mode = "unknown"
     try:
         chunk_count = len(retriever._memory_chunks)
-        vs_mode = "postgres" if retriever._is_postgres_active else "in-memory"
+        vs_mode = "postgres+pgvector" if retriever._is_postgres_active else (
+            "database" if getattr(retriever, "_is_db_active", False) else "in-memory"
+        )
     except Exception:
         vs_mode = "in-memory"
 
@@ -76,16 +78,14 @@ async def health_check() -> Dict[str, Any]:
         storage_ok = False
         pdf_count = 0
 
-    # LLM configuration status
+    # Database & pgvector status
     from app.core.config import settings
-    active_key = (
-        settings.GROQ_API_KEY if settings.LLM_PROVIDER == "groq"
-        else (settings.GEMINI_API_KEY or settings.LLM_API_KEY)
-    )
+    from app.core.database import check_database_connection, check_pgvector_extension
+
     llm_info = {
         "provider": settings.LLM_PROVIDER,
-        "model": settings.LLM_MODEL_NAME,
-        "configured": bool(active_key and active_key.strip()),
+        "model": settings.active_llm_model,
+        "configured": bool(settings.active_llm_api_key),
     }
 
     return {
@@ -93,6 +93,8 @@ async def health_check() -> Dict[str, Any]:
         "vector_store": {"mode": vs_mode, "chunks": chunk_count},
         "document_registry": {"count": len(registry)},
         "disk_storage": {"ok": storage_ok, "pdf_files": pdf_count},
+        "database": check_database_connection(),
+        "pgvector": check_pgvector_extension(),
         "llm": llm_info,
     }
 
@@ -109,15 +111,23 @@ async def health_check() -> Dict[str, Any]:
 )
 async def list_documents() -> DocumentsListResponse:
     registry = get_document_registry()
+    retriever = get_retriever()
     docs = [DocumentInfoSchema(**v) for v in registry.values()]
+    is_pg = getattr(retriever, "_is_postgres_active", False)
+    is_db = getattr(retriever, "_is_db_active", False)
+    storage_type = "postgres+pgvector" if is_pg else ("database" if is_db else "in-memory")
+    persistence_note = (
+        "Document metadata, chunks, and embeddings are persisted in PostgreSQL + pgvector, "
+        "and uploaded PDFs are stored in PDF_STORAGE_DIR."
+        if is_pg
+        else "Uploaded PDFs are securely saved to PDF_STORAGE_DIR and re-ingested on startup. "
+             "Configure PostgreSQL + pgvector and run Alembic migrations for DB vector persistence."
+    )
     return DocumentsListResponse(
         total=len(docs),
         documents=docs,
-        storage_type="in-memory",
-        persistence_note=(
-            "Uploaded PDFs are securely saved to data/stored_documents/ and re-ingested on startup. "
-            "Vectors are kept in RAM during the server session."
-        ),
+        storage_type=storage_type,
+        persistence_note=persistence_note,
     )
 
 
@@ -227,7 +237,7 @@ async def upload_document(
 
     doc_id = result["doc_id"]
 
-    # Register in the shared registry so /documents and /summarize can find it
+    # Register in the shared registry & persist ORM metadata/job if DB is active
     register_document(doc_id, {
         "doc_id": doc_id,
         "title": result.get("title", "Unknown"),
@@ -237,6 +247,19 @@ async def upload_document(
         "chunks_indexed": result.get("chunks_indexed", 0),
         "source": "user_upload",
     })
+    persist_document_record(
+        doc_id=doc_id,
+        title=result.get("title", "Unknown"),
+        court=result.get("court", "Unknown"),
+        year=result.get("year", "Unknown"),
+        page_count=result.get("page_count", 0),
+        chunks_indexed=result.get("chunks_indexed", 0),
+        source_label="user_upload",
+        storage_path=str(ingest_path.resolve()),
+        original_filename=file.filename or "upload.pdf",
+        file_size_bytes=len(data),
+        decision_date=result.get("decision_date"),
+    )
 
     return UploadResponse(
         doc_id=doc_id,

@@ -1,4 +1,4 @@
-﻿# CourtMind
+# CourtMind
 
 > **AI-Based Court Case Intelligence & Legal Document RAG System**  
 > *B.Tech Computer Science Major Project — RAG Implementation*
@@ -81,38 +81,84 @@ Interactive API docs: **http://localhost:8000/docs**
 ### Prerequisites
 - Python 3.11+
 - Node.js 18+ (for frontend)
+- PostgreSQL 15+ with the `pgvector` extension (optional for local fallback; required for persistent DB vectors)
 
 ### 1. Install Backend Dependencies
 
-`
-pip install -r requirements.txt
-`
+```bash
+pip install -r backend/requirements.txt
+```
 
-### 2. Run the Backend Server
+### 2. Configure Environment Variables
 
-`
+Copy `.env.example` to `backend/.env` and set your local values (never commit `backend/.env`):
+
+```bash
+cp .env.example backend/.env
+```
+
+Key settings in `backend/.env`:
+- `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB` (or `DATABASE_URL` / `VECTOR_DATABASE_URL`)
+- `LLM_PROVIDER` (`groq` or `gemini`), `GROQ_API_KEY`, `GEMINI_API_KEY`
+- `PDF_STORAGE_DIR=./data/stored_documents` (relative paths resolve from repository root regardless of working directory)
+
+### 3. Initialize PostgreSQL + pgvector & Run Migrations
+
+Create the PostgreSQL database and enable `pgvector` (as a PostgreSQL superuser):
+
+```sql
+CREATE DATABASE courtmind_db;
+\c courtmind_db
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+Run Alembic migrations from the repository root:
+
+```bash
+alembic upgrade head
+```
+
+> **Fallback behavior:** If PostgreSQL is unavailable or not yet configured, the backend still starts cleanly using disk PDF storage (`PDF_STORAGE_DIR`) and an in-memory vector + BM25 index.
+
+### 4. Run the Backend Server
+
+From the repository root:
+
+```bash
+PYTHONPATH=backend;. python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+Or from `backend/`:
+
+```bash
 cd backend
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-`
+python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
 
-On startup the server automatically pre-indexes the three bundled Indian judgment PDFs from
-data/legal_judgments/ and any previously uploaded PDFs from data/stored_documents/.
+On startup the server hydrates indexed documents/chunks from PostgreSQL (if initialized) and ingests any missing bundled judgments from `data/legal_judgments/` or user PDFs from `PDF_STORAGE_DIR`.
 
-### 3. Verify
+### 5. Run the Frontend
 
-`
-GET  http://localhost:8000/api/v1/rag/health   -> { "status": "ok", ... }
-     http://localhost:8000/docs                -> Swagger UI
-`
+```bash
+cd frontend
+npm ci
+npm run dev
+```
 
-### 4. Run the Test Suite
+### 6. Verify
 
-`
+```text
+GET  http://127.0.0.1:8000/api/rag/health   -> { "status": "ok", "database": ..., "pgvector": ... }
+     http://127.0.0.1:8000/docs             -> Swagger UI
+     http://localhost:5173                  -> CourtMind Frontend
+```
+
+### 7. Run the Test Suite
+
+```bash
 # From project root
-python -m pytest tests/ -v
-`
-
-Expected: **37 passed**
+python -m pytest tests/ backend/tests/ -v
+```
 
 ### 5. Run the Evaluation Benchmark
 

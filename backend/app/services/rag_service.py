@@ -1,19 +1,21 @@
 """Shared RAG singleton service for the FastAPI backend.
 
 Persistence strategy:
-  1. Bundled judgments (data/legal_judgments/) are always re-ingested on startup.
-  2. User-uploaded PDFs are saved to data/stored_documents/ by storage_service.py
-     and re-ingested on startup from that directory.
-  3. The in-memory PgVectorRetriever keeps vectors in RAM for the lifetime of the
-     server process.  If VECTOR_DATABASE_URL is configured and a live PostgreSQL
-     connection is available the retriever also writes to pgvector — but the
-     system works correctly without a database connection.
+  1. When PostgreSQL + pgvector (or another configured SQLAlchemy DB) is ready:
+     - Document metadata, chunks, embeddings, and ingestion jobs are stored in
+       the ORM tables (`documents`, `document_chunks`, `ingestion_jobs`).
+     - On startup, existing indexed documents & chunks are hydrated directly
+       from the database into the registry and BM25 index without re-embedding.
+     - Only missing bundled or user-uploaded PDFs are newly ingested.
+  2. When no live database is available (offline/local fallback):
+     - Bundled judgments (`data/legal_judgments/`) and persisted user PDFs
+       (`settings.PDF_STORAGE_DIR`) are ingested into RAM on startup.
 """
+from datetime import datetime, timezone
 import logging
-import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 logger = logging.getLogger("courtmind.rag_service")
 
@@ -56,17 +58,18 @@ def _get_components() -> tuple:
         return _embedder, _retriever, _llm_client, _rag_pipeline, _ingestion_pipeline, _advocate_matcher
 
     from app.core.config import settings
+    from app.core.database import sync_engine
 
     _embedder = TextEmbedder()
-    _retriever = PgVectorRetriever()
-    active_key = (
-        settings.GROQ_API_KEY if settings.LLM_PROVIDER == "groq"
-        else (settings.GEMINI_API_KEY or settings.LLM_API_KEY)
+    _retriever = PgVectorRetriever(
+        connection_url=settings.VECTOR_DATABASE_URL,
+        embedding_dimension=settings.EMBEDDING_DIMENSION,
+        engine=sync_engine,
     )
     _llm_client = LLMClient(
         provider=settings.LLM_PROVIDER,
-        model_name=settings.LLM_MODEL_NAME,
-        api_key=active_key,
+        model_name=settings.active_llm_model,
+        api_key=settings.active_llm_api_key,
         temperature=settings.LLM_TEMPERATURE,
         timeout=settings.LLM_TIMEOUT,
         max_retries=settings.LLM_MAX_RETRIES,
@@ -122,56 +125,203 @@ def is_document_indexed(doc_id: str) -> bool:
     return doc_id in _document_registry
 
 
-async def _ingest_directory_to_registry(pdf_dir: Path, source_label: str) -> Dict[str, Any]:
-    """Ingests all PDFs from a directory and registers results."""
+def persist_document_record(
+    doc_id: str,
+    title: str,
+    court: str,
+    year: str,
+    page_count: int,
+    chunks_indexed: int,
+    source_label: str,
+    storage_path: str,
+    original_filename: str,
+    file_size_bytes: int = 0,
+    decision_date: Optional[str] = None,
+) -> None:
+    """Persist Document and IngestionJob records via SQLAlchemy ORM when DB is ready."""
+    try:
+        from app.core.database import get_sync_db, is_database_ready
+        from app.models.document import Document
+        from app.models.job import IngestionJob
+
+        if not is_database_ready():
+            return
+
+        now = datetime.now(timezone.utc)
+        with get_sync_db() as session:
+            doc = session.get(Document, doc_id)
+            if doc is None:
+                doc = Document(
+                    id=doc_id,
+                    original_filename=original_filename[:255],
+                    storage_path=storage_path[:512],
+                    file_size_bytes=file_size_bytes,
+                    title=title[:500] if title else None,
+                    court=court[:255] if court else None,
+                    case_number=doc_id[:255],
+                    judgment_date=decision_date[:100] if decision_date else None,
+                    year=year[:20] if year else None,
+                    page_count=page_count,
+                    status="indexed",
+                    metadata_json={"source": source_label},
+                )
+                session.add(doc)
+            else:
+                doc.title = title[:500] if title else doc.title
+                doc.court = court[:255] if court else doc.court
+                doc.year = year[:20] if year else doc.year
+                doc.page_count = page_count
+                doc.status = "indexed"
+                meta = dict(doc.metadata_json or {})
+                meta["source"] = source_label
+                doc.metadata_json = meta
+
+            session.flush()
+            session.add(
+                IngestionJob(
+                    document_id=doc_id,
+                    status="completed",
+                    total_chunks=chunks_indexed,
+                    started_at=now,
+                    completed_at=now,
+                )
+            )
+    except Exception as exc:
+        logger.debug("Skipping ORM document record persistence: %s", exc)
+
+
+def _hydrate_registry_from_db(retriever: PgVectorRetriever) -> Set[str]:
+    """Load persisted Documents and DocumentChunks from DB into memory & BM25."""
+    known_paths: Set[str] = set()
+    try:
+        from app.core.database import get_sync_db, is_database_ready
+        from app.models.chunk import DocumentChunk
+        from app.models.document import Document
+        from sqlalchemy import func
+
+        if not is_database_ready():
+            return known_paths
+
+        with get_sync_db() as session:
+            docs = session.query(Document).filter(Document.status == "indexed").all()
+            if not docs:
+                return known_paths
+
+            chunk_counts = dict(
+                session.query(DocumentChunk.document_id, func.count(DocumentChunk.id))
+                .group_by(DocumentChunk.document_id)
+                .all()
+            )
+
+            for doc in docs:
+                known_paths.add(str(Path(doc.storage_path).resolve()))
+                register_document(
+                    doc.id,
+                    {
+                        "doc_id": doc.id,
+                        "title": doc.title or "Unknown",
+                        "court": doc.court or "Unknown",
+                        "year": doc.year or "Unknown",
+                        "page_count": doc.page_count,
+                        "chunks_indexed": int(chunk_counts.get(doc.id, 0)),
+                        "source": (doc.metadata_json or {}).get("source", "database"),
+                    },
+                )
+
+        hydrated_chunks = retriever.hydrate_from_db()
+        logger.info(
+            "[db] Hydrated %d documents and %d chunks from persistent database.",
+            len(_document_registry),
+            hydrated_chunks,
+        )
+    except Exception as exc:
+        logger.warning("Database hydration skipped: %s", exc)
+    return known_paths
+
+
+async def _ingest_directory_to_registry(
+    pdf_dir: Path,
+    source_label: str,
+    known_paths: Optional[Set[str]] = None,
+) -> Dict[str, Any]:
+    """Ingests PDFs from a directory that are not already persisted, and registers results."""
     _, retriever, _, _, ingestion, _ = _get_components()
 
     if not pdf_dir.exists() or not pdf_dir.is_dir():
         return {"status": "skipped", "reason": f"Directory not found: {pdf_dir}"}
 
-    # Avoid redundant re-indexing if bundled judgments are already indexed
     if source_label == "bundled" and len(retriever._memory_chunks) > 0 and len(_document_registry) >= 3:
         logger.info("[bundled] Judgments already indexed in memory, skipping redundant re-embedding.")
         return {"status": "cached", "reason": "already_indexed", "documents_ingested": len(_document_registry)}
 
-    summary = await ingestion.ingest_directory(pdf_dir)
-
+    known = known_paths or set()
     ingested = 0
-    for doc in summary.get("details", []):
-        doc_id = doc.get("doc_id")
+    total_chunks = 0
+    details = []
+
+    for pdf_path in sorted(pdf_dir.glob("*.pdf")):
+        resolved = str(pdf_path.resolve())
+        if resolved in known:
+            continue
+
+        result = await ingestion.ingest_file(pdf_path)
+        if result.get("status") == "ocr_required":
+            continue
+
+        doc_id = result.get("doc_id")
         if doc_id:
-            register_document(doc_id, {
-                "doc_id": doc_id,
-                "title": doc.get("title", "Unknown"),
-                "court": doc.get("court", "Unknown"),
-                "year": doc.get("year", "Unknown"),
-                "page_count": doc.get("page_count", 0),
-                "chunks_indexed": doc.get("chunks_indexed", 0),
-                "source": source_label,
-            })
+            chunks_count = result.get("chunks_indexed", 0)
+            total_chunks += chunks_count
+            register_document(
+                doc_id,
+                {
+                    "doc_id": doc_id,
+                    "title": result.get("title", "Unknown"),
+                    "court": result.get("court", "Unknown"),
+                    "year": result.get("year", "Unknown"),
+                    "page_count": result.get("page_count", 0),
+                    "chunks_indexed": chunks_count,
+                    "source": source_label,
+                },
+            )
+            persist_document_record(
+                doc_id=doc_id,
+                title=result.get("title", "Unknown"),
+                court=result.get("court", "Unknown"),
+                year=result.get("year", "Unknown"),
+                page_count=result.get("page_count", 0),
+                chunks_indexed=chunks_count,
+                source_label=source_label,
+                storage_path=resolved,
+                original_filename=pdf_path.name,
+                file_size_bytes=pdf_path.stat().st_size,
+                decision_date=result.get("decision_date"),
+            )
+            details.append(result)
             ingested += 1
 
     logger.info(
-        f"[{source_label}] Ingested {ingested} documents "
-        f"({summary.get('total_chunks_indexed', 0)} chunks) from {pdf_dir}"
+        f"[{source_label}] Ingested {ingested} documents ({total_chunks} chunks) from {pdf_dir}"
     )
-    return summary
+    return {
+        "status": "success",
+        "documents_ingested": ingested,
+        "total_chunks_indexed": total_chunks,
+        "details": details,
+    }
 
 
 async def preload_sample_judgments() -> Dict[str, Any]:
-    """Pre-indexes all PDFs at startup so they are immediately queryable.
-
-    Loads from two locations:
-    1. data/legal_judgments/  — bundled real Indian judgments (always loaded)
-    2. data/stored_documents/ — user-uploaded PDFs saved to disk (gives restart persistence)
-    """
+    """Pre-indexes or hydrates all PDFs at startup so they are immediately queryable."""
+    _, retriever, _, _, _, _ = _get_components()
     project_root = Path(__file__).resolve().parent.parent.parent.parent
     results: Dict[str, Any] = {}
 
+    known_paths = _hydrate_registry_from_db(retriever)
+
     # 1. Bundled judgments
     bundled_dir = project_root / "data" / "legal_judgments"
-    bundled = await _ingest_directory_to_registry(bundled_dir, "bundled")
-    results["bundled"] = bundled
+    results["bundled"] = await _ingest_directory_to_registry(bundled_dir, "bundled", known_paths=known_paths)
 
     # 2. User-uploaded PDFs (persistent across restarts)
     try:
@@ -181,8 +331,9 @@ async def preload_sample_judgments() -> Dict[str, Any]:
         upload_dir = project_root / "data" / "stored_documents"
 
     if upload_dir.exists() and any(upload_dir.glob("*.pdf")):
-        uploaded = await _ingest_directory_to_registry(upload_dir, "user_uploaded")
-        results["user_uploaded"] = uploaded
+        results["user_uploaded"] = await _ingest_directory_to_registry(
+            upload_dir, "user_uploaded", known_paths=known_paths
+        )
     else:
         results["user_uploaded"] = {"status": "skipped", "reason": "No user-uploaded PDFs found"}
 

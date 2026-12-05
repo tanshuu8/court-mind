@@ -92,8 +92,8 @@ def ingested_pipeline():
     retriever = PgVectorRetriever()
     llm = LLMClient(
         provider=settings.LLM_PROVIDER,
-        model_name=settings.LLM_MODEL_NAME,
-        api_key=settings.GEMINI_API_KEY,
+        model_name=settings.active_llm_model,
+        api_key=settings.active_llm_api_key,
         temperature=settings.LLM_TEMPERATURE,
         timeout=settings.LLM_TIMEOUT,
         max_retries=settings.LLM_MAX_RETRIES,
