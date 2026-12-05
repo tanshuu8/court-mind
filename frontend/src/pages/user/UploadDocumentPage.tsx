@@ -6,10 +6,12 @@ import {
 } from 'lucide-react';
 import { PageHeader, Button, DemoNotice } from '../../components/common';
 import {
-  uploadStore, validatePdfFile, formatFileSize,
+  uploadStore, fileCache, validatePdfFile, formatFileSize,
   DOC_TYPE_OPTIONS, getDocTypeLabel,
   type UploadedCase,
 } from '../../services/uploadStore';
+import { mlApi } from '../../services/api';
+import { fileStore } from '../../services/fileStore';
 
 // ── Input style helpers ────────────────────────────────────────────────────────
 
@@ -198,13 +200,13 @@ const UploadDocumentPage: React.FC = () => {
     setProgress(0);
     setLastUploadedId(null);
 
-    // Simulate upload progress (frontend demo — no real server upload)
-    for (let p = 10; p <= 90; p += 10) {
-      await new Promise((r) => setTimeout(r, 120));
+    // Animate progress to 30% while uploading
+    for (let p = 10; p <= 30; p += 10) {
+      await new Promise((r) => setTimeout(r, 100));
       setProgress(p);
     }
-    setProgress(100);
 
+    // Add the case record immediately with 'processing' status
     const newCase = uploadStore.add({
       fileName:      selectedFile.name,
       fileSizeBytes: selectedFile.size,
@@ -212,12 +214,56 @@ const UploadDocumentPage: React.FC = () => {
       docType,
       caseNumber:    caseNumber.trim() || null,
       court:         court.trim() || null,
-      status:        'pending', // Analysis pending — no fake risk assigned
+      status:        'processing',
       delayRisk:     null,
+      mlResult:      null,
     });
-
     uploadStore.notify();
     setLastUploadedId(newCase.id);
+
+    // 1. Keep in-memory cache for immediate same-session use
+    fileCache.set(newCase.id, selectedFile);
+
+    // 2. Persist to IndexedDB (survives page refresh)
+    void fileStore.save(newCase.id, selectedFile);
+
+    // 3. Store on backend server BEFORE prediction so detail page can always auto-predict
+    //    even if the ML prediction step itself fails (e.g. backend error or timeout)
+    try {
+      await mlApi.storePdf(newCase.id, selectedFile);
+    } catch {
+      // Non-critical — prediction can still run, and IDB/memory cache are fallbacks
+    }
+
+    // Animate to 60% while ML processes
+    for (let p = 40; p <= 60; p += 10) {
+      await new Promise((r) => setTimeout(r, 150));
+      setProgress(p);
+    }
+
+    // 4. Run ML prediction
+    try {
+      const mlResult = await mlApi.predictPdf(selectedFile);
+      setProgress(90);
+
+      // Store result and mark complete
+      uploadStore.update(newCase.id, {
+        status:    'complete',
+        delayRisk: mlResult.delay_risk?.risk_label
+          ? (mlResult.delay_risk.risk_label.toLowerCase() as 'low' | 'medium' | 'high')
+          : null,
+        mlResult,
+      });
+    } catch {
+      // Backend not available or PDF extraction failed — mark pending so detail page auto-retries
+      uploadStore.update(newCase.id, {
+        status:   'pending',
+        mlResult: null,
+      });
+    }
+
+    setProgress(100);
+    uploadStore.notify();
     setUploadState('done');
     setUploading(false);
     // ✅ No automatic navigate() — user stays on Upload Doc and clicks manually.
@@ -363,11 +409,15 @@ const UploadDocumentPage: React.FC = () => {
                 <div className="mt-4">
                   <div className="flex items-center justify-between mb-1.5">
                     <span className="text-xs text-[#716B63]">
-                      {uploadState === 'uploading' ? `Uploading… ${progress}%` : 'Upload recorded'}
+                      {uploadState === 'uploading'
+                        ? progress < 35
+                          ? `Uploading… ${progress}%`
+                          : `Extracting & analysing with ML… ${progress}%`
+                        : 'Analysis complete'}
                     </span>
                     {uploadState === 'done' && (
                       <span className="flex items-center gap-1 text-xs font-semibold text-green-700">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Saved
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Done
                       </span>
                     )}
                   </div>
@@ -401,7 +451,7 @@ const UploadDocumentPage: React.FC = () => {
             leftIcon={!uploading ? <Upload className="w-4 h-4" /> : undefined}
             className="w-full"
           >
-            {uploading ? 'Uploading…' : uploadState === 'done' ? 'Uploaded — Upload Another Below' : 'Upload & Analyze'}
+            {uploading ? 'Uploading & Analysing…' : uploadState === 'done' ? 'Uploaded — Upload Another Below' : 'Upload & Analyse'}
           </Button>
 
           {/* ── Success card shown after upload ──────────────────────────── */}

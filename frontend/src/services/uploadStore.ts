@@ -37,6 +37,12 @@ export interface UploadedCase {
    * prediction result is available. Never auto-assigned on upload.
    */
   delayRisk: 'low' | 'medium' | 'high' | null;
+  /**
+   * Full ML prediction result stored after PDF is processed.
+   * null = not yet predicted.
+   */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  mlResult: any | null;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -104,6 +110,19 @@ export const uploadStore = {
   notify(): void {
     window.dispatchEvent(new Event('cm_store_change'));
   },
+};
+
+// ── In-memory file cache ─────────────────────────────────────────────────────
+// File objects cannot be stored in localStorage (binary data).
+// This module-level Map survives page navigation within the same browser session.
+
+const _fileCache = new Map<string, File>();
+
+export const fileCache = {
+  set(id: string, file: File): void { _fileCache.set(id, file); },
+  get(id: string): File | null { return _fileCache.get(id) ?? null; },
+  delete(id: string): void { _fileCache.delete(id); },
+  has(id: string): boolean { return _fileCache.has(id); },
 };
 
 // ── Document type label map ───────────────────────────────────────────────────

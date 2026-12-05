@@ -46,11 +46,166 @@ export const casesApi = {
     apiFetch<CourtCase>('/v1/cases', { method: 'POST', body: JSON.stringify(data) }),
 };
 
-// ─── Delay Prediction ─────────────────────────────────────────────────────────
+// ─── Delay Prediction (legacy stub) ───────────────────────────────────────────
 
 export const predictionApi = {
   predict: (caseId: string) =>
     apiFetch<DelayPrediction>(`/v1/prediction/${caseId}`),
+};
+
+// ─── ML Intelligence API ──────────────────────────────────────────────────────
+
+export interface MLPredictPayload {
+  court_type: string;
+  case_type: string;
+  elapsed_days?: number;
+  number_of_hearings?: number;
+  number_of_adjournments?: number;
+  judge_transfer_count?: number;
+  filing_date?: string;
+  first_hearing_date?: string;
+  acts_sections?: string;
+  female_petitioner?: number;
+  female_defendant?: number;
+}
+
+export interface MLClassProbabilities {
+  low: number;
+  medium: number;
+  high: number;
+}
+
+export interface MLDelayRiskResult {
+  risk_tier: number;
+  risk_label: 'Low' | 'Medium' | 'High';
+  confidence_pct: number;
+  probabilities: MLClassProbabilities;
+}
+
+export interface MLDurationResult {
+  remaining_days: number;
+  remaining_months: number;
+  expected_disposal_date: string;
+  confidence_range_days: [number, number];
+}
+
+export interface MLPredictResult {
+  delay_risk: MLDelayRiskResult;
+  duration: MLDurationResult;
+  shap_contributions: Record<string, number>;
+  classifier_model: string;
+  regressor_model: string;
+  warnings: string[];
+}
+
+export interface MLExtractedCaseFields {
+  case_id: string | null;
+  court_type_raw: string | null;
+  court_type_mapped: string | null;
+  court_type_display: string | null;      // human-readable label for UI (e.g. "High Court at Calcutta")
+  case_type_raw: string | null;
+  case_type_mapped: string | null;
+  case_type_display: string | null;       // user-facing label (e.g. "Bail Application (Section 483 BNSS, 2023)")
+  actual_case_type_key: string | null;    // SHAP key for the mapped case type (for filtering)
+  filing_date: string | null;
+  elapsed_days: number | null;
+  number_of_hearings: number | null;
+  number_of_adjournments: number | null;
+  judge_transfer_count: number | null;
+  reliability: string;
+  is_scanned: boolean;
+  provenance: {
+    extracted: string[];
+    derived: string[];
+    imputed: string[];
+    unavailable: string[];
+    approximated?: string[];
+  };
+  unsupported_categories?: Record<string, string>;
+}
+
+export interface MLPredictPDFResult {
+  delay_risk: MLDelayRiskResult | null;
+  duration: MLDurationResult | null;
+  shap_contributions: Record<string, number>;
+  classifier_model: string;
+  regressor_model: string;
+  warnings: string[];
+  extracted_fields: MLExtractedCaseFields;
+}
+
+export interface MLStatusResult {
+  status: 'ready' | 'unavailable';
+  classifier_model: string;
+  regressor_model: string;
+  feature_count: number;
+  shap_background_rows: number;
+  artifacts_path: string;
+  message: string;
+}
+
+export const mlApi = {
+  predict: (payload: MLPredictPayload) =>
+    apiFetch<MLPredictResult>('/ml/predict', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  /** Upload PDF and predict immediately. Also stores PDF on backend for future auto-predict. */
+  predictPdf: async (file: File, caseId?: string): Promise<MLPredictPDFResult> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await fetch(`${API_BASE_URL}/ml/predict-pdf`, {
+      method: 'POST',
+      body: formData,
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(text || `HTTP ${res.status}`);
+    }
+    const result = await res.json() as MLPredictPDFResult;
+
+    // After prediction succeeds, also store the file on the backend so
+    // the detail page can auto-predict using /predict-stored without re-upload.
+    if (caseId) {
+      try {
+        const storeForm = new FormData();
+        storeForm.append('file', file);
+        await fetch(`${API_BASE_URL}/ml/store-pdf/${encodeURIComponent(caseId)}`, {
+          method: 'POST',
+          body: storeForm,
+        });
+      } catch {
+        // Non-critical — prediction already succeeded
+      }
+    }
+
+    return result;
+  },
+
+  /** Store PDF on backend without predicting (call after predictPdf to persist the file). */
+  storePdf: async (caseId: string, file: File): Promise<void> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    await fetch(`${API_BASE_URL}/ml/store-pdf/${encodeURIComponent(caseId)}`, {
+      method: 'POST',
+      body: formData,
+    });
+  },
+
+  /** Predict from a previously stored PDF — no file upload needed. Returns 404 if not stored. */
+  predictStored: async (caseId: string): Promise<MLPredictPDFResult> => {
+    const res = await fetch(`${API_BASE_URL}/ml/predict-stored/${encodeURIComponent(caseId)}`, {
+      method: 'POST',
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(text || `HTTP ${res.status}`);
+    }
+    return res.json() as Promise<MLPredictPDFResult>;
+  },
+
+  status: () => apiFetch<MLStatusResult>('/ml/status'),
 };
 
 // ─── Legal Q&A (RAG) ──────────────────────────────────────────────────────────

@@ -12,11 +12,11 @@ import {
 
 // ── Status pill config ─────────────────────────────────────────────────────────
 
-const STATUS_CFG: Record<AnalysisStatus, { label: string; dot: string; text: string; bg: string; border: string }> = {
-  pending:    { label: 'Analysis Pending',  dot: '#B5ADA3', text: '#716B63', bg: '#F5F0E7', border: '#DED6C9' },
-  processing: { label: 'Processing…',       dot: '#d97706', text: '#d97706', bg: '#fffbeb', border: '#fed7aa' },
-  complete:   { label: 'Analysis Ready',    dot: '#16a34a', text: '#16a34a', bg: '#f0fdf4', border: '#bbf7d0' },
-  failed:     { label: 'Processing Failed', dot: '#dc2626', text: '#dc2626', bg: '#fef2f2', border: '#fecaca' },
+const STATUS_CFG: Record<AnalysisStatus, { label: string; dot: string; text: string }> = {
+  pending:    { label: 'Analysis Pending',  dot: '#B5ADA3', text: '#716B63' },
+  processing: { label: 'Processing…',       dot: '#d97706', text: '#d97706' },
+  complete:   { label: 'Analysis Ready',    dot: '#16a34a', text: '#16a34a' },
+  failed:     { label: 'Processing Failed', dot: '#dc2626', text: '#dc2626' },
 };
 
 const ALL_STATUSES: AnalysisStatus[] = ['pending', 'processing', 'complete', 'failed'];
@@ -31,6 +31,7 @@ interface CaseCardProps {
 
 const CaseCard: React.FC<CaseCardProps> = ({ record, index, onClick }) => {
   const sc = STATUS_CFG[record.status];
+  const hasResult = !!record.mlResult;
   const uploadDate = new Date(record.uploadedAt).toLocaleDateString('en-IN', {
     day: 'numeric', month: 'short', year: 'numeric',
   });
@@ -51,17 +52,12 @@ const CaseCard: React.FC<CaseCardProps> = ({ record, index, onClick }) => {
         </div>
 
         <div className="flex-1 min-w-0">
-          {/* Filename */}
           <p className="text-sm font-bold text-[#111111] truncate leading-snug">
             {record.fileName}
           </p>
-
-          {/* Case number */}
           <p className="text-xs text-[#716B63] mt-0.5 truncate">
             {record.caseNumber ? `Case No. ${record.caseNumber}` : 'Case number not provided'}
           </p>
-
-          {/* Meta row */}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2">
             <span className="text-xs text-[#B5ADA3]">{getDocTypeLabel(record.docType)}</span>
             <span className="text-xs text-[#B5ADA3] flex items-center gap-1">
@@ -69,23 +65,22 @@ const CaseCard: React.FC<CaseCardProps> = ({ record, index, onClick }) => {
               {uploadDate}
             </span>
           </div>
-
-          {/* Status pill */}
           <div className="flex items-center gap-1.5 mt-2">
-            <span
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ background: sc.dot }}
-            />
-            <span className="text-xs font-semibold" style={{ color: sc.text }}>
-              {sc.label}
-            </span>
+            {hasResult ? (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
+                <span className="text-xs font-semibold text-green-700">Analysis Ready</span>
+              </>
+            ) : (
+              <>
+                <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: sc.dot }} />
+                <span className="text-xs font-semibold" style={{ color: sc.text }}>{sc.label}</span>
+              </>
+            )}
           </div>
         </div>
 
-        {/* Arrow */}
-        <ChevronRight
-          className="w-4 h-4 text-[#B5ADA3] shrink-0 mt-3 group-hover:translate-x-0.5 transition-transform"
-        />
+        <ChevronRight className="w-4 h-4 text-[#B5ADA3] shrink-0 mt-3 group-hover:translate-x-0.5 transition-transform" />
       </div>
     </button>
   );
@@ -108,7 +103,6 @@ const AiAnalysisPage: React.FC = () => {
     return uploadStore.onChange(refresh);
   }, [refresh]);
 
-  // Filter logic
   const filtered = allCases.filter((c) => {
     const matchSearch =
       !search ||
@@ -133,7 +127,6 @@ const AiAnalysisPage: React.FC = () => {
           title="AI Analysis"
           subtitle="Select an uploaded court document to view its analysis and delay-risk assessment."
         />
-
         <div className="bg-white rounded-2xl border border-[#DED6C9] py-20 flex flex-col items-center text-center px-6">
           <div className="w-16 h-16 rounded-2xl flex items-center justify-center bg-[#F5F0E7] border border-[#DED6C9] mb-4">
             <Bot className="w-7 h-7 text-[#B5ADA3]" />
@@ -165,7 +158,6 @@ const AiAnalysisPage: React.FC = () => {
 
       {/* Search + filter bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-5">
-        {/* Search */}
         <div className="relative flex-1">
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#B5ADA3] pointer-events-none" />
           <input
@@ -188,7 +180,6 @@ const AiAnalysisPage: React.FC = () => {
           )}
         </div>
 
-        {/* Filter toggle */}
         <button
           onClick={() => setShowFilters((o) => !o)}
           className={`flex items-center gap-2 px-3.5 py-2.5 rounded-xl text-sm font-semibold
@@ -199,9 +190,7 @@ const AiAnalysisPage: React.FC = () => {
         >
           <SlidersHorizontal className="w-4 h-4" />
           Filter
-          {statusFilter !== 'all' && (
-            <span className="w-2 h-2 rounded-full bg-white shrink-0" />
-          )}
+          {statusFilter !== 'all' && <span className="w-2 h-2 rounded-full bg-white shrink-0" />}
         </button>
       </div>
 
@@ -213,7 +202,7 @@ const AiAnalysisPage: React.FC = () => {
             className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all
                         ${statusFilter === 'all'
               ? 'bg-[#111111] text-white border-[#111111]'
-              : 'bg-white text-[#716B63] border-[#DED6C9] hover:border-[#111111] hover:text-[#111111]'}`}
+              : 'bg-white text-[#716B63] border-[#DED6C9] hover:border-[#111111]'}`}
           >
             All ({allCases.length})
           </button>
@@ -222,9 +211,7 @@ const AiAnalysisPage: React.FC = () => {
             if (count === 0) return null;
             const sc = STATUS_CFG[s];
             return (
-              <button
-                key={s}
-                onClick={() => setStatusFilter(s)}
+              <button key={s} onClick={() => setStatusFilter(s)}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition-all
                             ${statusFilter === s
                   ? 'bg-[#111111] text-white border-[#111111]'
@@ -238,31 +225,25 @@ const AiAnalysisPage: React.FC = () => {
         </div>
       )}
 
-      {/* Result count / clear */}
       {hasActiveFilter && (
         <div className="flex items-center justify-between mb-3">
           <p className="text-xs text-[#716B63]">
             {filtered.length} of {allCases.length} document{allCases.length !== 1 ? 's' : ''}
           </p>
-          <button
-            onClick={clearFilters}
-            className="text-xs font-semibold text-[#111111] underline underline-offset-2 hover:no-underline"
-          >
+          <button onClick={clearFilters}
+            className="text-xs font-semibold text-[#111111] underline underline-offset-2 hover:no-underline">
             Clear filters
           </button>
         </div>
       )}
 
-      {/* No results after filter */}
       {filtered.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#DED6C9] py-14 flex flex-col items-center text-center px-6">
           <Search className="w-8 h-8 text-[#DED6C9] mb-3" />
           <p className="text-sm font-bold text-[#111111] mb-1">No matching documents</p>
           <p className="text-xs text-[#716B63]">Try adjusting your search or filters.</p>
-          <button
-            onClick={clearFilters}
-            className="mt-4 text-sm font-semibold text-[#111111] underline underline-offset-2"
-          >
+          <button onClick={clearFilters}
+            className="mt-4 text-sm font-semibold text-[#111111] underline underline-offset-2">
             Clear filters
           </button>
         </div>
